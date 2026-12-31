@@ -1050,17 +1050,34 @@ async function resolveFiles(share, token, deviceId, userAgent, auth) {
     }));
   }
 
-  var missing = state.fileItems.some(function (entry) {
-    return !entry.info || !entry.info.url;
+  var direct = state.fileItems.filter(function (entry) {
+    return entry.info && entry.info.url;
   });
+  var missing = state.fileItems.length - direct.length;
   if (missing) {
-    if (!getAuthorization()) {
-      if (getCookie()) {
-        throw new Error('当前 Cookie 可以读取分享内容，但迅雷普通分享转存需要 OAuth 登录凭证。请在扩展设置中填写 Authorization。');
+    var restoreDenied = !getAuthorization();
+    if (!restoreDenied) {
+      try {
+        await resolveRestoredFiles(state, share, token, deviceId, userAgent, auth);
+      } catch (error) {
+        // Only the initial restore request can fail this way. Never hide
+        // mapping errors, partial restores, or failures after a transfer.
+        if (!direct.length || !isRestoreAuthorizationError(error)) {
+          throw error;
+        }
+        restoreDenied = true;
       }
-      throw new Error('迅雷普通分享文件需要登录后转存到云盘，才能获取下载地址。请在扩展设置中填写 Cookie 和 OAuth 登录凭证。');
     }
-    await resolveRestoredFiles(state, share, token, deviceId, userAgent, auth);
+    if (restoreDenied) {
+      if (!direct.length) {
+        if (getCookie()) {
+          throw new Error('当前 Cookie 可以读取分享内容，但迅雷普通分享转存需要 OAuth 登录凭证。请在扩展设置中填写 Authorization。');
+        }
+        throw new Error('迅雷普通分享文件需要登录后转存到云盘，才能获取下载地址。请在扩展设置中填写 Cookie 和 OAuth 登录凭证。');
+      }
+      gopeed.logger.warn('迅雷云盘转存授权不可用，已跳过 ' + missing + ' 个需要转存的文件，仅返回可直接下载的文件。');
+      state.fileItems = direct;
+    }
   }
 
   for (var i = 0; i < state.fileItems.length; i += 1) {
@@ -1082,6 +1099,15 @@ async function resolveFiles(share, token, deviceId, userAgent, auth) {
     });
   }
   return state;
+}
+
+function isRestoreAuthorizationError(error) {
+  if (!error || !error.requiresAuthorization || Number(error.code) === 9 ||
+      /captcha|验证码/i.test(error.message || '')) {
+    return false;
+  }
+  return error.status === 401 || error.status === 403 ||
+    (error.status >= 200 && error.status < 300 && Number(error.code) === 16);
 }
 
 function isCaptchaError(error) {
